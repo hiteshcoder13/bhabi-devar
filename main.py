@@ -211,6 +211,17 @@ FRONTEND_HTML = r"""
     @keyframes dealIn { from{opacity:0;transform:translateY(-35px) rotate(-10deg) scale(.75)} to{opacity:1;transform:none} }
     .played-by { font-size:10px; color:rgba(247,241,223,.65); font-family:'Cinzel',serif; }
 
+    /* ── Desk card scaling: more cards = larger size ── */
+    /* Applied dynamically via JS data attribute */
+    #desk[data-pile="1"] .card  { --card-w:110px; --card-h:154px; font-size:1.35em; }
+    #desk[data-pile="1"] .card .suit { font-size:44px; }
+    #desk[data-pile="2"] .card  { --card-w:96px;  --card-h:134px; font-size:1.2em; }
+    #desk[data-pile="2"] .card .suit { font-size:38px; }
+    #desk[data-pile="3"] .card  { --card-w:86px;  --card-h:120px; font-size:1.1em; }
+    #desk[data-pile="3"] .card .suit { font-size:34px; }
+    #desk[data-pile="4"] .card  { --card-w:78px;  --card-h:108px; font-size:1em; }
+    /* 5+ uses default card size */
+
     #log { overflow:auto; padding:10px 12px; border-radius:12px; background:rgba(0,0,0,.3); border:1px solid rgba(243,211,122,.1); font-size:11.5px; line-height:1.6; }
     .log-line { padding:4px 0; border-bottom:1px solid rgba(255,255,255,.04); animation:logIn .25s ease; }
     @keyframes logIn { from{opacity:0;transform:translateX(-8px)} to{opacity:1;transform:none} }
@@ -231,7 +242,7 @@ FRONTEND_HTML = r"""
       color:#1a1a1a; box-shadow:0 6px 18px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.8);
       position:relative; display:grid; grid-template-rows:auto 1fr auto;
       padding:5px 6px; user-select:none;
-      transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .2s;
+      transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .2s, width .3s ease, height .3s ease;
       cursor:default;
     }
     .card::after { content:''; position:absolute; inset:3px; border:1px solid rgba(0,0,0,.06); border-radius:7px; pointer-events:none; }
@@ -421,16 +432,24 @@ FRONTEND_HTML = r"""
     s.triggerAttackRelease("C5","32n");
     setTimeout(()=>s.dispose(),400);
   }
+
+  // ─── SUIT BREAK SOUND ──────────────────────────────────────────────────────
+  // Called directly whenever suit_broken flag arrives in state — guaranteed to fire.
   function sfxSuitBreak(){
     if(muted)return;
-    const crash=new Tone.NoiseSynth({noise:{type:"pink"},envelope:{attack:.01,decay:.9,sustain:.1,release:.6},volume:-9}).toDestination();
-    const dist=new Tone.Distortion(.65).toDestination();
-    crash.connect(dist); crash.triggerAttackRelease("4n");
-    const stab=new Tone.PolySynth(Tone.Synth).toDestination();
-    stab.set({volume:-14,oscillator:{type:"sawtooth"},envelope:{attack:.01,decay:.6,sustain:0,release:.4}});
-    stab.triggerAttackRelease(["C3","Eb3","Gb3"],"8n");
-    setTimeout(()=>{crash.dispose();dist.dispose();stab.dispose();},2200);
+    ensureAudio().then(()=>{
+      try {
+        const crash=new Tone.NoiseSynth({noise:{type:"pink"},envelope:{attack:.01,decay:.9,sustain:.1,release:.6},volume:-9}).toDestination();
+        const dist=new Tone.Distortion(.65).toDestination();
+        crash.connect(dist); crash.triggerAttackRelease("4n");
+        const stab=new Tone.PolySynth(Tone.Synth).toDestination();
+        stab.set({volume:-14,oscillator:{type:"sawtooth"},envelope:{attack:.01,decay:.6,sustain:0,release:.4}});
+        stab.triggerAttackRelease(["C3","Eb3","Gb3"],"8n");
+        setTimeout(()=>{crash.dispose();dist.dispose();stab.dispose();},2200);
+      } catch(e){ console.warn("sfxSuitBreak error",e); }
+    });
   }
+
   function sfxPickup(){
     if(muted)return;
     const s=new Tone.PolySynth(Tone.Synth).toDestination();
@@ -507,6 +526,9 @@ FRONTEND_HTML = r"""
   let ws=null,pollTimer=null,roomId=null,playerId=null,playerName="",isHost=false;
   let lastVersion=-1,latestState=null,busyPlay=false,wasMyTurn=false,prevLogLen=0;
 
+  // Track previous suit-broken event version to avoid replaying on re-render
+  let lastSuitBrokenVersion = -1;
+
   const $=id=>document.getElementById(id);
   const api=p=>`${location.origin}${p}`;
   const wsUrl=p=>`${location.origin.replace(/^http/,"ws")}${p}`;
@@ -579,15 +601,21 @@ FRONTEND_HTML = r"""
 
     if(justMyTurn){sfxYourTurn();toast("🎯 Your turn!");}
 
-    // Scan latest log entries for events
+    // ── SUIT BREAK: driven by state flag, not log parsing ──
+    // suit_broken_version is set by server on every suit break event (unique per break)
+    if(isNew && state.suit_broken_version && state.suit_broken_version !== lastSuitBrokenVersion){
+      lastSuitBrokenVersion = state.suit_broken_version;
+      sfxSuitBreak();
+      const fl=$("suitBreakFlash");
+      fl.classList.remove("fire"); void fl.offsetWidth; fl.classList.add("fire");
+      toast("💥 Suit Broken!");
+    }
+
+    // Scan latest log entries for OTHER audio events (pickup, card play, deal)
     if(isNew&&state.log.length>prevLogLen){
       const newLines=state.log.slice(prevLogLen);
       for(const line of newLines){
-        if(line.includes("💥")){
-          sfxSuitBreak();
-          const fl=$("suitBreakFlash");
-          fl.classList.remove("fire"); void fl.offsetWidth; fl.classList.add("fire");
-        } else if(line.includes("💔")){ sfxPickup(); }
+        if(line.includes("💔")){ sfxPickup(); }
         else if(line.includes("🃏")&&!justMyTurn){ sfxCardPlay(); }
         else if(line.includes("▶️")&&line.includes("leads with")){ sfxCardDeal(); }
       }
@@ -628,6 +656,11 @@ FRONTEND_HTML = r"""
     const desk=$("desk"); desk.innerHTML="";
     const pile=state.current_pile||[];
     desk.classList.toggle("empty",pile.length===0);
+
+    // ── Scale cards based on pile size (1 card = biggest, 4+ = normal) ──
+    const pileAttr = Math.min(pile.length, 5); // cap at 5 for CSS attribute selector
+    desk.setAttribute("data-pile", pile.length > 0 ? pileAttr : "");
+
     pile.forEach(entry=>{
       const p=state.players.find(p=>p.id===entry.player_id);
       const wrap=document.createElement("div"); wrap.className="desk-card-wrap";
@@ -759,6 +792,9 @@ class Room:
     phase: str = "waiting_first_card"
     log: List[str] = field(default_factory=list)
     max_players: int = 4
+    # New: monotonically-increasing version stamp set every time a suit is broken.
+    # The frontend compares this against its last seen value to fire the sound exactly once.
+    suit_broken_version: int = 0
 
 rooms: Dict[str, Room] = {}
 connections: Dict[str, Dict[str, WebSocket]] = {}
@@ -822,6 +858,7 @@ def start_game(room):
     room.current_round_order=[]; room.seat_order=[p.id for p in room.players]
     room.current_suit=None; room.waiting_for_start=True
     room.game_started=True; room.phase="waiting_first_card"
+    room.suit_broken_version=0
     for i,p in enumerate(room.players):
         for c in p.hand:
             if c["suit"]=="spades" and c["rank"]=="A":
@@ -926,8 +963,12 @@ def play_card(room, player_id, card):
 
     elif room.phase=="round_in_progress":
         broken=card["suit"]!=room.current_suit
-        if broken: add_log(room,f"💥 {player.name} breaks suit with {card['rank']} of {card['suit']}!")
-        else: add_log(room,f"🃏 {player.name} plays {card['rank']} of {card['suit']}.")
+        if broken:
+            # ── Increment suit_broken_version so every client detects this unique break ──
+            room.suit_broken_version += 1
+            add_log(room,f"💥 {player.name} breaks suit with {card['rank']} of {card['suit']}!")
+        else:
+            add_log(room,f"🃏 {player.name} plays {card['rank']} of {card['suit']}.")
         room.current_pile.append({"player_id":player_id,"card":card})
         room.desk_pile=list(room.current_pile); room.played_this_round.append(player_id)
         if broken:
@@ -953,6 +994,8 @@ def room_to_state(room, for_player_id):
         "played_this_round":room.played_this_round,"current_round_order":room.current_round_order,
         "legal_cards":legal,"current_player_id":cur.id if cur else None,
         "current_player_name":cur.name if cur else None,"phase":room.phase,"your_id":for_player_id,
+        # Pass suit_broken_version so clients can detect each unique suit-break event
+        "suit_broken_version": room.suit_broken_version,
         "players":[{"id":p.id,"name":p.name,"card_count":len(p.hand),"finished":p.finished,
                     "finish_rank":p.finish_rank,"hand":p.hand if p.id==for_player_id else []} for p in room.players],
         "log":room.log[-30:],
